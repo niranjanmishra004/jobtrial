@@ -13,23 +13,6 @@ import { profileStamp } from '../lib/constants'
 const EMPTY = { name: '', email: '', phone: '', links: [], skills: [], education: [], experience: [], experienceYears: 0, summary: '', suggestedRoles: [], resumeFile: '' }
 const lines = (s) => s.split('\n').map((x) => x.trim()).filter(Boolean)
 
-const SAMPLE_CV = `Maya Fernandez
-maya.fernandez@example.com | (555) 013-2847 | mayafernandez.example.com
-
-SUMMARY
-Creative and detail-oriented graphic designer with 6+ years of experience building brand identities, marketing campaigns and digital experiences. Skilled in Figma, Adobe Photoshop and Illustrator.
-
-EXPERIENCE
-Senior Graphic Designer — Brightline Creative Studio (March 2022 - Present)
-Graphic Designer — Northwind Outdoor Co. (June 2019 - February 2022)
-
-EDUCATION
-Bachelor of Fine Arts, Graphic Design — Cascadia College of Art & Design
-
-SKILLS
-Figma, Adobe Photoshop, Adobe Illustrator, Brand Identity, Visual Design, UI/UX
-`
-
 export default function Profile() {
   const { user, data, update } = useAuth()
   const navigate = useNavigate()
@@ -71,10 +54,6 @@ export default function Profile() {
       setDragging(false)
       if (fileRef.current) fileRef.current.value = ''
     }
-  }
-
-  function loadSample() {
-    onFile(new File([SAMPLE_CV], 'sample-resume.txt', { type: 'text/plain' }))
   }
 
   async function save() {
@@ -144,8 +123,6 @@ export default function Profile() {
                   <button className="btn primary" disabled={busy} onClick={() => fileRef.current.click()}>
                     {busy ? <><Loader2 className="spin" /> Parsing…</> : <><FileText /> Browse Files</>}
                   </button>
-                  <span className="drop-or">or</span>
-                  <button type="button" className="sample-link" onClick={loadSample} disabled={busy}>Try our sample resume</button>
                 </>
               )}
             </div>
