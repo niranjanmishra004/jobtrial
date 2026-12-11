@@ -9,7 +9,7 @@ SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-insecure-key")
 if not DEBUG and SECRET_KEY == "dev-only-insecure-key":
     raise RuntimeError("Set DJANGO_SECRET_KEY when DJANGO_DEBUG=0")
 
-ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,testserver").split(",")
+ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,testserver,.vercel.app").split(",")
 
 INSTALLED_APPS = ["corsheaders", "jobs"]
 MIDDLEWARE = [
@@ -26,6 +26,9 @@ USE_TZ = True
 CORS_ALLOWED_ORIGINS = os.environ.get(
     "CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
 ).split(",")
+# Vercel preview/production deployments (same-origin in the single-project setup,
+# but this keeps a separately deployed frontend working too).
+CORS_ALLOWED_ORIGIN_REGEXES = [r"^https://[^/]+\.vercel\.app$"]
 
 MAX_RESUME_BYTES = 5 * 1024 * 1024
 DATA_UPLOAD_MAX_MEMORY_SIZE = MAX_RESUME_BYTES + 512 * 1024
