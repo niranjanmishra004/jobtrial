@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
-import { hashPassword, newId, verifyPassword } from '../lib/auth'
+import { SIGNUP_DOMAIN_ERROR, hashPassword, isAllowedSignupEmail, newId, verifyPassword } from '../lib/auth'
+import { lockState, recordFailure, resetAttempts } from '../lib/loginGuard'
 import { EMPTY_DATA } from '../lib/constants'
 import * as store from '../lib/storage'
 
@@ -27,6 +28,7 @@ export function AuthProvider({ children }) {
     const mail = email.trim().toLowerCase()
     if (!name.trim()) throw new Error('Please enter your name.')
     if (!/^\S+@\S+\.\S+$/.test(mail)) throw new Error('Enter a valid email address.')
+    if (!isAllowedSignupEmail(mail)) throw new Error(SIGNUP_DOMAIN_ERROR)
     if (password.length < 8) throw new Error('Password must be at least 8 characters.')
     const users = store.getUsers()
     if (users.some((u) => u.email === mail)) throw new Error('An account with this email already exists in this browser.')
@@ -37,8 +39,21 @@ export function AuthProvider({ children }) {
   }, [])
 
   const login = useCallback(async (email, password) => {
-    const user = store.getUsers().find((u) => u.email === email.trim().toLowerCase())
-    if (!user || !(await verifyPassword(password, user))) throw new Error('Wrong email or password.')
+    const mail = email.trim().toLowerCase()
+    const lock = lockState(mail)
+    if (lock.remainingSec > 0) {
+      throw new Error(`Too many failed attempts. Please try again in ${lock.remainingSec} seconds.`)
+    }
+    const user = store.getUsers().find((u) => u.email === mail)
+    if (!user || !(await verifyPassword(password, user))) {
+      const { lockSec } = recordFailure(mail)
+      throw new Error(
+        lockSec > 0
+          ? `Wrong email or password. Account locked for ${lockSec} seconds due to repeated failures.`
+          : 'Wrong email or password.',
+      )
+    }
+    resetAttempts(mail)
     store.setSession(user.id)
     setSession({ user: publicUser(user), data: withDefaults(store.loadData(user.id)), ready: true })
   }, [])
@@ -58,6 +73,7 @@ export function AuthProvider({ children }) {
       }
       store.saveUsers([...users, user])
     }
+    resetAttempts(mail)
     store.setSession(user.id)
     setSession({ user: publicUser(user), data: withDefaults(store.loadData(user.id)), ready: true })
   }, [])

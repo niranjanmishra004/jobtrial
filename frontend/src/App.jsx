@@ -2,6 +2,7 @@ import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import DashboardLayout from './components/DashboardLayout'
 import { useAuth } from './context/AuthContext'
 import Auth from './pages/Auth'
+import Dashboard from './pages/Dashboard'
 import Profile from './pages/Profile'
 import Search from './pages/Search'
 import Tracker from './pages/Tracker'
@@ -13,8 +14,7 @@ function Protected() {
 }
 
 function Home() {
-  const { data } = useAuth()
-  return <Navigate to={data.profile ? '/search' : '/profile'} replace />
+  return <Navigate to="/dashboard" replace />
 }
 
 export default function App() {
@@ -25,6 +25,7 @@ export default function App() {
       <Route element={<Protected />}>
         <Route element={<DashboardLayout />}>
           <Route path="/" element={<Home />} />
+          <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/profile" element={<Profile />} />
           <Route path="/search" element={<Search />} />
           <Route path="/tracker" element={<Tracker />} />

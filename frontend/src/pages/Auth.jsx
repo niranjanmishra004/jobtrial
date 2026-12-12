@@ -2,10 +2,13 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import {
   AlertCircle, ArrowRight, BarChart3, Eye, EyeOff, LockKeyhole,
-  Mail, Search as SearchIcon, ShieldCheck, Sparkles, UserRound, Zap,
+  Mail, Search as SearchIcon, Sparkles, Timer, UserRound, Zap,
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
+import { passwordStrength } from '../lib/auth'
+import { latestLockedUntil, lockState } from '../lib/loginGuard'
 import { verifyGoogleToken } from '../lib/api'
+import ThemeToggle from '../components/ThemeToggle'
 
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || ''
 
@@ -29,6 +32,22 @@ export default function Auth({ mode }) {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
+  const [lockedUntil, setLockedUntil] = useState(0)
+  const [, setNowTick] = useState(Date.now())
+
+  // Live countdown while a login lockout is active.
+  useEffect(() => {
+    if (!lockedUntil || lockedUntil <= Date.now()) return
+    const t = setInterval(() => setNowTick(Date.now()), 500)
+    return () => clearInterval(t)
+  }, [lockedUntil])
+
+  useEffect(() => {
+    setLockedUntil(lockState(form.email).lockedUntil || latestLockedUntil())
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  const lockRemaining = Math.max(0, Math.ceil((lockedUntil - Date.now()) / 1000))
+  const strength = passwordStrength(form.password)
 
   if (ready && user) return <Navigate to="/" replace />
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
@@ -100,6 +119,7 @@ export default function Auth({ mode }) {
       navigate('/')
     } catch (err) {
       setError(err.message)
+      setLockedUntil(lockState(form.email).lockedUntil)
     } finally {
       setBusy(false)
     }
@@ -107,6 +127,7 @@ export default function Auth({ mode }) {
 
   return (
     <div className="auth2">
+      <ThemeToggle className="auth2-theme-btn" />
       <div className="auth2-shell">
         <section className="auth2-hero">
           <div className="auth2-brand">
@@ -136,7 +157,7 @@ export default function Auth({ mode }) {
             )}
             <label className="field">
               <span className="field-label"><Mail /> Email</span>
-              <input type="email" value={form.email} onChange={set('email')} autoComplete="email" placeholder="you@example.com" required />
+              <input type="email" value={form.email} onChange={(e) => { set('email')(e); setLockedUntil(e.target.value.trim() ? lockState(e.target.value).lockedUntil : latestLockedUntil()) }} autoComplete="email" placeholder="you@example.com" required />
             </label>
             <label className="field">
               <span className="field-label"><LockKeyhole /> Password</span>
@@ -161,11 +182,29 @@ export default function Auth({ mode }) {
                   {showPassword ? <EyeOff /> : <Eye />}
                 </button>
               </span>
+              {isSignup && (
+                <span className="pw-strength">
+                  <span className={`pw-bars tone-${strength.score}`}>
+                    {[0, 1, 2, 3].map((i) => (
+                      <span key={i} className={form.password && i <= strength.score ? 'on' : ''} />
+                    ))}
+                  </span>
+                  <span className="pw-meta">
+                    <span className={`pw-label tone-${strength.score}`}>{strength.label}</span>
+                    <span className="pw-tip">{strength.tip}</span>
+                  </span>
+                </span>
+              )}
             </label>
             {error && <p className="notice error" role="alert"><AlertCircle /> {error}</p>}
             {notice && <p className="notice" role="status">{notice}</p>}
-            <button className="btn primary wide auth2-submit" disabled={busy}>
-              {busy ? 'Please wait…' : isSignup ? 'Create Account' : 'Log In'} <ArrowRight />
+            {lockRemaining > 0 && !error && (
+              <p className="notice warn" role="alert"><Timer /> Too many failed attempts — please wait {lockRemaining} seconds.</p>
+            )}
+            <button className="btn primary wide auth2-submit" disabled={busy || lockRemaining > 0}>
+              {lockRemaining > 0
+                ? <><Timer /> Try again in {lockRemaining}s</>
+                : <>{busy ? 'Please wait…' : isSignup ? 'Create Account' : 'Log In'} <ArrowRight /></>}
             </button>
           </form>
 
@@ -185,13 +224,6 @@ export default function Auth({ mode }) {
               : <>New here? <Link to="/signup">Create an account</Link></>}
           </p>
 
-          <div className="auth2-trust">
-            <span className="trust-icon"><ShieldCheck /></span>
-            <span>
-              <b>Your data is safe with us.</b>
-              <small>Stored only in this browser — we never share it.</small>
-            </span>
-          </div>
         </section>
       </div>
     </div>

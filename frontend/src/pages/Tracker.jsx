@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   Bookmark, CalendarDays, ChevronDown, ChevronUp, Database, Download,
   ExternalLink, Inbox, MessageCircle, Search as SearchIcon, Send,
@@ -52,7 +52,9 @@ function Pipeline({ a }) {
 
 export default function Tracker() {
   const { data, user, updateApplication, removeApplication, replaceData } = useAuth()
-  const [filter, setFilter] = useState('all')
+  const [searchParams] = useSearchParams()
+  const initialStatus = searchParams.get('status')
+  const [filter, setFilter] = useState(STATUSES.some((s) => s.key === initialStatus) ? initialStatus : 'all')
   const [open, setOpen] = useState(null)
   const [msg, setMsg] = useState('')
   const fileRef = useRef(null)

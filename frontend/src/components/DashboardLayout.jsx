@@ -1,19 +1,22 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
-  CalendarDays, KanbanSquare, LogOut, Search as SearchIcon,
+  CalendarDays, KanbanSquare, LayoutDashboard, LogOut, Search as SearchIcon,
   Sprout, UserRound,
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import HeroArt from './HeroArt'
+import ThemeToggle from './ThemeToggle'
 
 const NAV = [
+  { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/profile', label: 'Profile', icon: UserRound },
   { to: '/search', label: 'Find Jobs', icon: SearchIcon },
   { to: '/tracker', label: 'Tracker', icon: KanbanSquare },
 ]
 
 const PAGES = {
+  '/dashboard': { title: 'Dashboard', sub: 'Your applications, statuses and progress at a glance.' },
   '/profile': { title: 'Your Profile', sub: 'Manage your profile, track your progress and find your next opportunity.' },
   '/search': { title: 'Find Jobs', sub: 'Discover remote openings that match your profile.' },
   '/tracker': { title: 'Application Tracker', sub: 'Keep every application moving towards your next opportunity.' },
@@ -26,7 +29,13 @@ export default function DashboardLayout() {
   const [query, setQuery] = useState('')
   const page = PAGES[pathname] || { title: 'Overview', sub: 'Your job search at a glance.' }
   const open = data.applications.filter((a) => ['applied', 'interviewing'].includes(a.status)).length
-  const today = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+  // Live system clock (date + time), refreshed every second.
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 1000)
+    return () => clearInterval(t)
+  }, [])
+  const today = `${now.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })} · ${now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
   const initial = (user.name || '?').trim()[0]?.toUpperCase() || '?'
 
   function quickSearch(e) {
@@ -72,6 +81,7 @@ export default function DashboardLayout() {
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search jobs, skills…" aria-label="Search jobs or skills" />
           </form>
           <div className="topbar-actions">
+            <ThemeToggle />
             <span className="today-chip"><CalendarDays /> {today}</span>
             <span className="avatar" title={user.name}>{initial}</span>
           </div>
