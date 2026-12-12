@@ -1,5 +1,5 @@
 import {
-  ArrowUpRight, BookmarkCheck, BookmarkPlus, Building2, CalendarDays,
+  ArrowUpRight, BookmarkCheck, Building2, CalendarDays,
   Globe2, MapPin, Sparkles, Trash2, TriangleAlert, Wallet,
 } from 'lucide-react'
 
@@ -68,9 +68,7 @@ export default function JobCard({ job, tracked, onApply, onDelete }) {
         ) : (
           <button className="btn primary" disabled title="No job link added">Apply <ArrowUpRight /></button>
         )}
-        {tracked
-          ? <span className="badge info"><BookmarkCheck /> In tracker: {tracked.status}</span>
-          : <button className="btn" onClick={() => onApply(job, true)}><BookmarkPlus /> Save</button>}
+        {tracked && <span className="badge info"><BookmarkCheck /> In tracker: {tracked.status}</span>}
         {onDelete && (
           <button className="btn ghost sm danger" onClick={() => onDelete(job)} title="Delete this job">
             <Trash2 /> Delete

@@ -3,12 +3,12 @@ import { Link } from 'react-router-dom'
 import {
   ArrowUpDown, Bookmark, BriefcaseBusiness, CheckCircle2, FileUp, Filter, Globe2,
   Info, Lightbulb, Loader2, MapPin, Plus, Radio, Search as SearchIcon,
-  SlidersHorizontal, Sparkles, Target, TriangleAlert, Wallet, X,
+  SlidersHorizontal, Sparkles, Target, TriangleAlert, X,
 } from 'lucide-react'
 import JobCard from '../components/JobCard'
 import { useAuth } from '../context/AuthContext'
 import { searchJobs, suggestRoles } from '../lib/api'
-import { CURRENCIES, ROLE_TITLES, profileStamp } from '../lib/constants'
+import { ROLE_TITLES, profileStamp } from '../lib/constants'
 
 export default function Search() {
   const { data, update, trackJob, addManualApplication, removeApplication } = useAuth()
@@ -100,6 +100,10 @@ export default function Search() {
   // "Save" records it as Saved. Both appear immediately in the Tracker.
   const onApply = (job, saveOnly) => trackJob(job, saveOnly ? 'saved' : 'applied')
 
+  // Experience slider: 0 = any experience (no upper limit), otherwise jobs requiring up to N years.
+  const expYears = Number(prefs.maxExp || 0)
+  const fmtExp = (v) => `${Math.round(v * 10) / 10}`
+
   // User-added jobs: saved through the same tracker store, shown at the top of results.
   function addJob(e) {
     e.preventDefault()
@@ -159,7 +163,6 @@ export default function Search() {
         <div className="kpi"><span className="kpi-icon"><Target /></span><div><div className="kpi-value kpi-text">{prefs.role || 'Any role'}</div><div className="kpi-label">Target role</div></div></div>
         <div className="kpi"><span className="kpi-icon green"><Sparkles /></span><div><div className="kpi-value">{data.profile?.skills?.length || 0}</div><div className="kpi-label">Skills used for matching</div></div></div>
         <div className="kpi"><span className="kpi-icon amber"><MapPin /></span><div><div className="kpi-value kpi-text">{prefs.remoteOnly ? 'Remote' : 'Any'}</div><div className="kpi-label">Work mode</div></div></div>
-        <div className="kpi"><span className="kpi-icon teal"><Wallet /></span><div><div className="kpi-value kpi-text">{prefs.minSalary ? `${prefs.currency} ${prefs.minSalary}` : 'Any'}</div><div className="kpi-label">Minimum salary</div></div></div>
       </div>
 
       <section className="panel">
@@ -245,11 +248,38 @@ export default function Search() {
         </div>
         <form className="panel-body" onSubmit={(e) => { e.preventDefault(); search(prefs) }}>
           <label className="field"><span className="field-label"><Target /> Desired job role</span><input value={prefs.role} onChange={(e) => setPrefs((p) => ({ ...p, role: e.target.value, roleManual: true }))} placeholder="e.g. Graphic Designer, DevOps Engineer" list="role-suggestions" /><datalist id="role-suggestions">{[...new Set([...roles, ...ROLE_TITLES, ...manualJobs.map((j) => j.title)])].map((r) => <option key={r} value={r} />)}</datalist></label>
-          <div className="grid4">
-            <label className="field"><span className="field-label">Min experience (yrs)</span><input type="number" min="0" value={prefs.minExp} onChange={(e) => set('minExp', e.target.value)} /></label>
-            <label className="field"><span className="field-label">Max experience (yrs)</span><input type="number" min="0" value={prefs.maxExp} onChange={(e) => set('maxExp', e.target.value)} /></label>
-            <label className="field"><span className="field-label"><Wallet /> Min salary / year</span><input type="number" min="0" value={prefs.minSalary} onChange={(e) => set('minSalary', e.target.value)} /></label>
-            <label className="field"><span className="field-label">Currency</span><select value={prefs.currency} onChange={(e) => set('currency', e.target.value)}>{CURRENCIES.map((c) => <option key={c}>{c}</option>)}</select></label>
+          <div className="field">
+            <span className="field-label"><BriefcaseBusiness /> Experience level</span>
+            <div className="exp-row">
+              <input
+                type="range"
+                className="exp-slider"
+                min="0" max="15" step="0.1"
+                value={Math.min(expYears, 15)}
+                style={{ '--fill': `${(Math.min(expYears, 15) / 15) * 100}%` }}
+                onChange={(e) => set('maxExp', Number(e.target.value) === 0 ? '' : fmtExp(Number(e.target.value)))}
+                aria-label="Experience level in years"
+              />
+              <span className="exp-custom">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={prefs.maxExp ?? ''}
+                  placeholder="0"
+                  onChange={(e) => {
+                    const v = e.target.value
+                    if (/^\d*\.?\d*$/.test(v)) set('maxExp', v)
+                  }}
+                  onBlur={(e) => {
+                    const num = parseFloat(e.target.value)
+                    set('maxExp', !num || num <= 0 ? '' : fmtExp(Math.min(num, 40)))
+                  }}
+                  aria-label="Custom experience in years"
+                />
+                <span>yrs</span>
+              </span>
+            </div>
+            <span className="exp-scale"><span>0 yrs · Any</span><span>5</span><span>10</span><span>15+ yrs</span></span>
           </div>
           <div className="grid2">
             <label className="field"><span className="field-label"><MapPin /> Your location</span><input value={prefs.location} onChange={(e) => set('location', e.target.value)} /></label>

@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 import {
-  Bookmark, Database, LayoutDashboard, MessageCircle, Send, Trophy, XCircle,
+  Database, LayoutDashboard, MessageCircle, Send, Trophy, XCircle,
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { STATUSES } from '../lib/constants'
@@ -21,11 +21,9 @@ export default function Dashboard() {
   if (counts.interviewing) parts.push(`${counts.interviewing} in interview`)
   if (counts.offer) parts.push(`${counts.offer} offer${counts.offer === 1 ? '' : 's'}`)
   if (counts.rejected) parts.push(`${counts.rejected} rejected`)
-  if (counts.saved) parts.push(`${counts.saved} saved`)
 
   const statusCards = [
     { key: 'all', label: 'Total applications', value: apps.length, icon: Database, tone: '' },
-    { key: 'saved', label: 'Saved', value: counts.saved, icon: Bookmark, tone: '' },
     { key: 'applied', label: 'Applied', value: counts.applied, icon: Send, tone: 'teal' },
     { key: 'interviewing', label: 'Interviewing', value: counts.interviewing, icon: MessageCircle, tone: 'amber' },
     { key: 'offer', label: 'Offers', value: counts.offer, icon: Trophy, tone: 'green' },

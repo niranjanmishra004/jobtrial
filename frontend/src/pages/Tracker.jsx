@@ -89,7 +89,7 @@ export default function Tracker() {
           <span className="kpi-icon"><Database /></span>
           <div><div className="kpi-value">{apps.length}</div><div className="kpi-label">All applications</div></div>
         </button>
-        {STATUSES.map((s) => {
+        {STATUSES.filter((s) => s.key !== 'saved').map((s) => {
           const Icon = STATUS_ICON[s.key]
           return (
             <button key={s.key} className={`kpi ${filter === s.key ? 'active' : ''}`} onClick={() => setFilter(filter === s.key ? 'all' : s.key)}>
