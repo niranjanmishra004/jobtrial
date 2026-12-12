@@ -1,6 +1,7 @@
 """Filtering + ranking of normalized jobs against a profile and the user's preferences."""
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime, timezone
 
@@ -32,18 +33,26 @@ def _toks(text: str) -> set[str]:
 
 
 def _num(v):
+    if v in (None, "") or isinstance(v, bool):
+        return None
     try:
-        return float(v) if v not in (None, "") else None
+        number = float(v)
     except (TypeError, ValueError):
         return None
+    return number if math.isfinite(number) else None
 
 
 def to_usd(amount, currency):
-    return amount * settings.RATES_TO_USD.get((currency or "USD").upper(), 1.0) if amount else None
+    number = _num(amount)
+    if number is None or number < 0:
+        return None
+    rate = settings.RATES_TO_USD.get(str(currency or "USD").upper(), 1.0)
+    return number * rate
 
 
 def required_years(text: str):
     """Returns (lo, hi) where hi=None means open-ended ('5+ years'); None if not stated."""
+    text = str(text or "")
     m = re.search(r"(\d{1,2})\s*(?:-|–|to)\s*(\d{1,2})\s*\+?\s*(?:years|yrs|yr)", text, re.I)
     if m:
         return int(m[1]), int(m[2])
@@ -54,6 +63,8 @@ def required_years(text: str):
 
 
 def region_restricted(location: str, user_location: str) -> bool:
+    location = str(location or "")
+    user_location = str(user_location or "")
     if not location:
         return False
     allow = ALLOW_RE.search(location) or (user_location and user_location.lower() in location.lower())
@@ -64,15 +75,23 @@ def _days_old(iso: str | None):
     if not iso:
         return None
     try:
-        return (datetime.now(timezone.utc) - datetime.fromisoformat(iso)).days
-    except ValueError:
+        return (datetime.now(timezone.utc) - datetime.fromisoformat(str(iso))).days
+    except (TypeError, ValueError):
         return None
 
 
 def rank(jobs: list[dict], profile: dict, prefs: dict) -> list[dict]:
-    skills = [s for s in (profile.get("skills") or []) if isinstance(s, str) and s.strip()][:60]
+    jobs = jobs if isinstance(jobs, list) else []
+    profile = profile if isinstance(profile, dict) else {}
+    prefs = prefs if isinstance(prefs, dict) else {}
+    skills = [
+        s[:50] for s in (profile.get("skills") or [])
+        if isinstance(s, str) and s.strip()
+    ][:60]
     skill_aliases = {s: aliases_for(s) for s in skills}
-    raw_base = [t for t in TOKEN_RE.findall((prefs.get("role") or "").lower()) if t not in STOP]
+    raw_base = [
+        t for t in TOKEN_RE.findall(str(prefs.get("role") or "").lower()) if t not in STOP
+    ]
     base = [_norm(t) for t in raw_base]
     extra = set()
     for t in raw_base:  # look up before normalising ("devops" -> "devop" loses the key)
@@ -83,9 +102,9 @@ def rank(jobs: list[dict], profile: dict, prefs: dict) -> list[dict]:
     wanted = specific | extra
     min_exp, max_exp = _num(prefs.get("min_exp")), _num(prefs.get("max_exp"))
     min_sal = to_usd(_num(prefs.get("min_salary")), prefs.get("currency"))
-    user_loc = (prefs.get("location") or "").strip()
-    remote_only = prefs.get("remote_only", True)
-    open_region = prefs.get("open_to_my_region", True)
+    user_loc = str(prefs.get("location") or "").strip()[:80]
+    remote_only = prefs.get("remote_only", True) is not False
+    open_region = prefs.get("open_to_my_region", True) is not False
 
     seen, out = set(), []
     for job in jobs:

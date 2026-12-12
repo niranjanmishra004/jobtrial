@@ -1,11 +1,19 @@
 import { useState } from 'react'
 import { X } from 'lucide-react'
 
-export default function TagInput({ tags, onChange, placeholder = 'Type a skill and press Enter' }) {
+export default function TagInput({
+  tags,
+  onChange,
+  placeholder = 'Type a skill and press Enter',
+  maxItems = 60,
+  maxLength = 120,
+}) {
   const [value, setValue] = useState('')
   const add = () => {
-    const v = value.trim()
-    if (v && !tags.some((t) => t.toLowerCase() === v.toLowerCase())) onChange([...tags, v])
+    const v = value.trim().slice(0, maxLength)
+    if (v && tags.length < maxItems && !tags.some((t) => t.toLowerCase() === v.toLowerCase())) {
+      onChange([...tags, v])
+    }
     setValue('')
   }
   return (
@@ -19,6 +27,7 @@ export default function TagInput({ tags, onChange, placeholder = 'Type a skill a
       <input
         value={value}
         placeholder={placeholder}
+        maxLength={maxLength}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ',') {

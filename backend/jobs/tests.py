@@ -1,11 +1,15 @@
+import io
 import json
+import zipfile
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import SimpleTestCase, override_settings
+from django.test import Client, SimpleTestCase, override_settings
 
 from . import matching, providers, resume_parser
+from .security import normalize_profile_url, safe_http_url
 
 RESUME = """RAHUL SHARMA
 Kolkata, India | rahul.sharma@example.com | +91 98765 43210
@@ -84,7 +88,7 @@ class ParserTests(SimpleTestCase):
             "EXPERIENCE\nManaged Kubernetes on AWS\n"
         )
         self.assertEqual(r["name"], "Rahul Sharma")
-        self.assertEqual(r["links"], ["rahulsharma.dev"])
+        self.assertEqual(r["links"], ["https://rahulsharma.dev"])
 
     def test_design_resume_suggests_design_roles(self):
         r = resume_parser.parse_text(
@@ -203,7 +207,253 @@ class ProviderTests(SimpleTestCase):
         self.assertTrue(jobs[0]["remote"])
 
 
+class SecurityHelperTests(SimpleTestCase):
+    def test_safe_http_url_rejects_dangerous_values(self):
+        for bad in (
+            "javascript:alert(1)",
+            "JavaScript:alert(1)",
+            " javascript:alert(1) ",
+            "data:text/html,<script>alert(1)</script>",
+            "file:///etc/passwd",
+            "vbscript:msgbox(1)",
+            "//example.com/path",  # protocol-relative needs an explicit scheme
+            "https://user:pass@example.com/x",
+            "http://127.0.0.1/admin",
+            "http://[::1]/admin",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://metadata.google.internal/",
+            "https://example.com/\nSet-Cookie: x=1",
+            "https://example.com:bad/",
+            "https://" + "a" * 3000 + ".com/",
+            "",
+            None,
+            123,
+        ):
+            self.assertEqual(safe_http_url(bad), "", repr(bad))
+
+    def test_safe_http_url_keeps_normal_links(self):
+        self.assertEqual(
+            safe_http_url("https://example.com/jobs/1?q=x#top"),
+            "https://example.com/jobs/1?q=x#top",
+        )
+        self.assertEqual(safe_http_url("http://example.com/"), "http://example.com/")
+
+    def test_profile_url_normalisation(self):
+        self.assertEqual(normalize_profile_url("github.com/me"), "https://github.com/me")
+        self.assertEqual(normalize_profile_url("//example.com/x"), "https://example.com/x")
+        self.assertEqual(normalize_profile_url("javascript:alert(1)"), "")
+        self.assertEqual(normalize_profile_url("data:text/html,x"), "")
+
+    def test_provider_job_fields_are_sanitized(self):
+        j = providers._job(
+            "test", "<img src=x>", "<b>DevOps</b>", "ACME",
+            "Remote", "javascript:alert(1)", float("nan"),
+            float("inf"), -5, "XXX", ["ok", "<script>x</script>"],
+            "<script>alert(1)</script>Kubernetes", remote="yes",
+        )
+        self.assertEqual(j["url"], "")
+        self.assertEqual(j["salary_min"], None)  # inf is rejected
+        self.assertEqual(j["salary_max"], None)  # negative is rejected
+        self.assertEqual(j["currency"], "USD")  # unknown currency rejected
+        self.assertNotIn("<script>", j["description"])
+        self.assertNotIn("<img", j["title"])
+        self.assertTrue(j["remote"])
+
+    def test_provider_http_get_requires_https(self):
+        with self.assertRaises(ValueError):
+            providers._http_get("http://api.example.com/jobs")
+
+
+class ParserHardeningTests(SimpleTestCase):
+    def test_rejects_zip_bomb_docx_before_decompressing(self):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("word/document.xml", "<document/>")
+            archive.writestr("word/media/big.bin", b"\0" * (21 * 1024 * 1024))
+        with self.assertRaises(ValueError):
+            resume_parser.extract_text("bomb.docx", buffer.getvalue())
+
+    def test_rejects_invalid_magic_bytes(self):
+        with self.assertRaises(ValueError):
+            resume_parser.extract_text("fake.pdf", b"not a pdf")
+        with self.assertRaises(ValueError):
+            resume_parser.extract_text("fake.docx", b"not a docx")
+
+    def test_text_output_is_capped(self):
+        out = resume_parser.parse_text("Python Kubernetes " * 50000)
+        contract = {
+            "name", "email", "phone", "links", "skills", "education",
+            "experience", "experience_years", "summary", "suggested_roles",
+        }
+        self.assertEqual(set(out), contract)
+        self.assertLessEqual(len(out["summary"]), 400)
+        self.assertLessEqual(len(out["skills"]), 60)
+
+
+class ApiHardeningTests(SimpleTestCase):
+    def setUp(self):
+        cache.clear()
+
+    def post(self, path, body, content_type="application/json", **extra):
+        data = body if isinstance(body, str) else json.dumps(body)
+        return self.client.post(path, data=data, content_type=content_type, **extra)
+
+    def test_search_rejects_non_object_json(self):
+        r = self.post("/api/search/", "[]")
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.json(), {"error": "JSON body must be an object."})
+
+    def test_search_rejects_wrong_field_types(self):
+        r = self.post("/api/search/", {"prefs": {"role": 123}})
+        self.assertEqual(r.status_code, 400)
+        r = self.post("/api/search/", {"profile": {"skills": "Python"}})
+        self.assertEqual(r.status_code, 400)
+
+    def test_search_rejects_nan_and_infinity(self):
+        for value in ("NaN", "Infinity", "-Infinity"):
+            body = '{"profile": {"skills": ["Python"]}, "prefs": {"role": "devops", "min_exp": %s}}' % value
+            r = self.post("/api/search/", body)
+            self.assertEqual(r.status_code, 400, value)
+
+    def test_search_requires_json_content_type(self):
+        r = self.post("/api/search/", '{"prefs":{"role":"devops"}}', content_type="text/plain")
+        self.assertEqual(r.status_code, 415)
+
+    def test_search_rejects_oversized_body(self):
+        r = self.post("/api/search/", '{"prefs":{"role":"' + "a" * 70000 + '"}}')
+        self.assertEqual(r.status_code, 413)
+
+    def test_search_rejects_invalid_json(self):
+        r = self.post("/api/search/", "{not json")
+        self.assertEqual(r.status_code, 400)
+
+    def test_method_not_allowed_is_json_with_allow(self):
+        r = self.client.get("/api/search/")
+        self.assertEqual(r.status_code, 405)
+        self.assertIn("POST", r["Allow"])
+        self.assertEqual(r.json()["error"], "Method not allowed.")
+
+    def test_cross_site_origin_is_blocked(self):
+        r = self.post(
+            "/api/search/", {}, HTTP_ORIGIN="https://evil.example",
+            HTTP_SEC_FETCH_SITE="cross-site",
+        )
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(r.json()["error"], "Origin not allowed.")
+
+    def test_null_origin_is_blocked(self):
+        r = self.post("/api/search/", {}, HTTP_ORIGIN="null")
+        self.assertEqual(r.status_code, 403)
+
+    def test_cross_site_fetch_metadata_is_blocked_without_origin(self):
+        r = self.post("/api/search/", {}, HTTP_SEC_FETCH_SITE="cross-site")
+        self.assertEqual(r.status_code, 403)
+
+    def test_same_origin_request_is_allowed(self):
+        r = self.post(
+            "/api/search/", {}, HTTP_ORIGIN="http://testserver",
+            HTTP_SEC_FETCH_SITE="same-origin",
+        )
+        # Origin passes; the empty payload is then rejected by validation.
+        self.assertEqual(r.status_code, 400)
+
+    @override_settings(RATE_LIMIT_ENABLED=True, RATE_LIMITS={"search": 1, "default": 1})
+    def test_rate_limit_returns_json_429_with_retry_after(self):
+        cache.clear()
+        first = self.post("/api/search/", {})
+        self.assertEqual(first.status_code, 400)
+        second = self.post("/api/search/", {})
+        self.assertEqual(second.status_code, 429)
+        self.assertEqual(second.json()["error"], "Too many requests. Please slow down and try again shortly.")
+        self.assertTrue(int(second["Retry-After"]) >= 1)
+        self.assertEqual(second["X-RateLimit-Remaining"], "0")
+
+    def test_rate_limit_buckets(self):
+        from .middleware import RateLimitMiddleware
+
+        self.assertEqual(RateLimitMiddleware._bucket("/api/search/"), "search")
+        self.assertEqual(RateLimitMiddleware._bucket("/api/parse-resume/"), "parse-resume")
+        self.assertEqual(RateLimitMiddleware._bucket("/api/auth/google/"), "auth-google")
+        self.assertEqual(RateLimitMiddleware._bucket("/api/unknown/"), "unknown")
+        self.assertEqual(RateLimitMiddleware._bucket("/"), "default")
+
+    def test_api_security_headers(self):
+        r = self.client.get("/api/health/")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r["Cache-Control"], "no-store")
+        self.assertEqual(r["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(r["X-Frame-Options"], "DENY")
+        self.assertEqual(r["Referrer-Policy"], "strict-origin-when-cross-origin")
+        self.assertIn("frame-ancestors 'none'", r["Content-Security-Policy"])
+        self.assertIn("camera=()", r["Permissions-Policy"])
+
+    def test_csrf_failure_is_json_not_html(self):
+        client = Client(enforce_csrf_checks=True)
+        r = client.post("/api/health/")
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(r.json(), {"error": "Forbidden."})
+
+    def test_parse_resume_requires_multipart(self):
+        r = self.post("/api/parse-resume/", '{}')
+        self.assertEqual(r.status_code, 415)
+
+    def test_parse_resume_rejects_oversized_declared_body(self):
+        r = self.client.post(
+            "/api/parse-resume/",
+            data=b"x" * (6 * 1024 * 1024),
+            content_type="multipart/form-data; boundary=test",
+        )
+        self.assertEqual(r.status_code, 413)
+
+    def test_parse_resume_handles_malformed_multipart(self):
+        r = self.client.post(
+            "/api/parse-resume/", data="x", content_type="multipart/form-data"
+        )
+        self.assertEqual(r.status_code, 400)
+
+    def test_suggest_roles_rejects_wrong_types(self):
+        r = self.post("/api/suggest-roles/", {"skills": {"a": 1}})
+        self.assertEqual(r.status_code, 400)
+
+    def test_fetch_all_does_not_leak_provider_exception_details(self):
+        def boom(_query):
+            raise RuntimeError("https://api.adzuna.com?app_key=SECRET")
+
+        with patch.dict(providers.PROVIDERS, {"bad": boom}, clear=True):
+            jobs, errors, disabled = providers.fetch_all("devops")
+        self.assertEqual(jobs, [])
+        self.assertEqual(errors, {"bad": "unavailable"})
+        self.assertEqual(disabled, [])
+
+    @override_settings(GOOGLE_CLIENT_ID="test-client-id")
+    def test_google_auth_rejects_unverified_email(self):
+        claims = {
+            "email": "person@gmail.com",
+            "email_verified": False,
+            "iss": "accounts.google.com",
+        }
+        with patch("google.oauth2.id_token.verify_oauth2_token", return_value=claims), \
+             patch("google.auth.transport.requests.Request"):
+            r = self.post("/api/auth/google/", {"credential": "tok"})
+        self.assertEqual(r.status_code, 401)
+
+    @override_settings(GOOGLE_CLIENT_ID="test-client-id")
+    def test_google_auth_rejects_wrong_issuer(self):
+        claims = {
+            "email": "person@gmail.com",
+            "email_verified": True,
+            "iss": "https://evil.example",
+        }
+        with patch("google.oauth2.id_token.verify_oauth2_token", return_value=claims), \
+             patch("google.auth.transport.requests.Request"):
+            r = self.post("/api/auth/google/", {"credential": "tok"})
+        self.assertEqual(r.status_code, 401)
+
+
 class ApiTests(SimpleTestCase):
+    def setUp(self):
+        cache.clear()
+
     def test_parse_resume_txt(self):
         f = SimpleUploadedFile("cv.txt", RESUME.encode())
         r = self.client.post("/api/parse-resume/", {"file": f})
@@ -247,11 +497,18 @@ class ApiTests(SimpleTestCase):
 
     @override_settings(GOOGLE_CLIENT_ID="test-client-id")
     def test_google_auth_returns_verified_profile(self):
-        claims = {"email": "Person@Example.com", "name": "Test Person", "email_verified": True}
+        claims = {"email": "Person@Gmail.com", "name": "Test Person", "email_verified": True}
         with patch("jobs.views._verify_google_token", return_value=claims):
             r = self.client.post("/api/auth/google/", data=json.dumps({"credential": "tok"}), content_type="application/json")
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json(), {"email": "person@example.com", "name": "Test Person"})
+        self.assertEqual(r.json(), {"email": "person@gmail.com", "name": "Test Person"})
+
+    @override_settings(GOOGLE_CLIENT_ID="test-client-id")
+    def test_google_auth_rejects_non_professional_domain(self):
+        claims = {"email": "person@example.com", "name": "Test Person", "email_verified": True}
+        with patch("jobs.views._verify_google_token", return_value=claims):
+            r = self.client.post("/api/auth/google/", data=json.dumps({"credential": "tok"}), content_type="application/json")
+        self.assertEqual(r.status_code, 403)
 
     @override_settings(GOOGLE_CLIENT_ID="test-client-id")
     def test_google_auth_rejects_bad_token(self):

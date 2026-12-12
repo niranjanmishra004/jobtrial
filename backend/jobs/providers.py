@@ -5,19 +5,25 @@ import hashlib
 import html
 import json
 import logging
+import math
 import re
-import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from urllib.parse import urlsplit
+
 import requests
+from defusedxml import ElementTree as SafeET
 from django.conf import settings
 from django.core.cache import cache
 
 from .matching import SYNONYMS
+from .security import safe_http_url
 
 log = logging.getLogger("jobs")
 TIMEOUT = 12
+MAX_HTTP_BYTES = 5 * 1024 * 1024
+MAX_JOBS_PER_PROVIDER = 300
 HEADERS = {"User-Agent": "JobTrail/1.0 (personal job-search aggregator)", "Accept": "application/json, text/xml"}
 TAG_RE = re.compile(r"<[^>]+>")
 
@@ -27,8 +33,22 @@ class Disabled(Exception):
 
 
 def clean(text: str | None, limit: int = 3000) -> str:
-    text = html.unescape(TAG_RE.sub(" ", text or ""))
+    # Cap the input before html.unescape so a hostile provider cannot make the
+    # regex/HTML work arbitrarily expensive.
+    text = str(text or "")[:20000]
+    text = html.unescape(TAG_RE.sub(" ", text))
     return re.sub(r"\s+", " ", text).strip()[:limit]
+
+
+def _num(value):
+    """Normalise a numeric field from an untrusted provider response."""
+    if value in (None, "") or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
 
 
 def _iso(value) -> str | None:
@@ -68,24 +88,63 @@ def parse_salary_text(s: str | None):
 
 
 def _job(source, ext_id, title, company, location, url, posted, smin, smax, cur, tags, desc, remote=True):
+    currency = str(cur or "USD").upper()
+    if currency not in settings.RATES_TO_USD:
+        currency = "USD"
+    safe_tags = [clean(str(tag), 60) for tag in (tags or []) if str(tag).strip()][:15]
     return {
-        "id": f"{source}:{ext_id}", "source": source, "title": clean(title, 200), "company": clean(company, 120),
-        "location": clean(location, 120), "url": url or "", "posted_at": _iso(posted),
-        "salary_min": smin or None, "salary_max": smax or None, "currency": cur or "USD",
-        "tags": [str(t) for t in (tags or [])][:15], "description": clean(desc), "remote": bool(remote),
+        "id": f"{source}:{clean(str(ext_id or ''), 160)}",
+        "source": source,
+        "title": clean(title, 200),
+        "company": clean(company, 120),
+        "location": clean(location, 120),
+        # Job links are rendered as clickable hrefs in the browser: allow only
+        # http(s), never javascript:/data:/file: URLs from a job feed.
+        "url": safe_http_url(url),
+        "posted_at": _iso(posted),
+        "salary_min": _num(smin),
+        "salary_max": _num(smax),
+        "currency": currency,
+        "tags": safe_tags,
+        "description": clean(desc),
+        "remote": bool(remote),
     }
 
 
 def _http_get(url: str, params: dict | None = None) -> str:
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname:
+        raise ValueError("Provider URL must be HTTPS.")
     raw = url + "?" + "&".join(f"{k}={v}" for k, v in sorted((params or {}).items()))
     key = "http:" + hashlib.md5(raw.encode()).hexdigest()
     hit = cache.get(key)
     if hit is not None:
         return hit
-    resp = requests.get(url, params=params, headers=HEADERS, timeout=TIMEOUT)
-    resp.raise_for_status()
-    cache.set(key, resp.text, settings.SEARCH_CACHE_SECONDS)
-    return resp.text
+    # Redirects are disabled: an allowed provider could otherwise redirect the
+    # server to a private/metadata endpoint (SSRF). A redirect simply marks that
+    # source unavailable for this search.
+    with requests.get(
+        url,
+        params=params,
+        headers=HEADERS,
+        timeout=(3.05, TIMEOUT),
+        allow_redirects=False,
+        stream=True,
+    ) as resp:
+        if resp.is_redirect:
+            raise requests.RequestException("unexpected redirect")
+        resp.raise_for_status()
+        chunks, total = [], 0
+        for chunk in resp.iter_content(chunk_size=64 * 1024):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > MAX_HTTP_BYTES:
+                raise requests.RequestException("response too large")
+            chunks.append(chunk)
+        text = b"".join(chunks).decode(resp.encoding or "utf-8", errors="replace")
+    cache.set(key, text, settings.SEARCH_CACHE_SECONDS)
+    return text
 
 
 # ---- providers: fn(query) -> list[job] -------------------------------------------------
@@ -95,14 +154,14 @@ def remoteok(q):
         _job("remoteok", j.get("id"), j["position"], j.get("company"), j.get("location") or "Worldwide",
              j.get("url") or j.get("apply_url"), j.get("date"), j.get("salary_min"), j.get("salary_max"),
              "USD", j.get("tags"), j.get("description"))
-        for j in data if isinstance(j, dict) and j.get("position")
-    ]
+        for j in data[:MAX_JOBS_PER_PROVIDER] if isinstance(j, dict) and j.get("position")
+    ][:MAX_JOBS_PER_PROVIDER]
 
 
 def remotive(q):
     data = json.loads(_http_get("https://remotive.com/api/remote-jobs", {"search": q, "limit": 100}))
     out = []
-    for j in data.get("jobs", []):
+    for j in data.get("jobs", [])[:MAX_JOBS_PER_PROVIDER]:
         lo, hi, cur = parse_salary_text(j.get("salary"))
         out.append(_job("remotive", j["id"], j["title"], j.get("company_name"), j.get("candidate_required_location"),
                         j.get("url"), j.get("publication_date"), lo, hi, cur, j.get("tags"), j.get("description")))
@@ -115,7 +174,7 @@ def jobicy(q):
         _job("jobicy", j["id"], j["jobTitle"], j.get("companyName"), j.get("jobGeo"), j.get("url"), j.get("pubDate"),
              j.get("annualSalaryMin"), j.get("annualSalaryMax"), j.get("salaryCurrency"),
              j.get("jobIndustry") or [], j.get("jobExcerpt"))
-        for j in data.get("jobs", [])
+        for j in data.get("jobs", [])[:MAX_JOBS_PER_PROVIDER]
     ]
 
 
@@ -124,14 +183,15 @@ def arbeitnow(q):
     return [
         _job("arbeitnow", j["slug"], j["title"], j.get("company_name"), j.get("location"), j.get("url"),
              j.get("created_at"), None, None, "EUR", j.get("tags"), j.get("description"), remote=j.get("remote", False))
-        for j in data.get("data", [])
+        for j in data.get("data", [])[:MAX_JOBS_PER_PROVIDER]
     ]
 
 
 def weworkremotely(q):
-    root = ET.fromstring(_http_get("https://weworkremotely.com/remote-jobs.rss"))
+    # defusedxml blocks entity-expansion / external-entity attacks in the feed.
+    root = SafeET.fromstring(_http_get("https://weworkremotely.com/remote-jobs.rss"))
     out = []
-    for item in root.iter("item"):
+    for item in list(root.iter("item"))[:MAX_JOBS_PER_PROVIDER]:
         raw_title = item.findtext("title") or ""
         company, sep, title = raw_title.partition(": ")
         if not sep:
@@ -210,8 +270,8 @@ def greenhouse(q):
             try:
                 out.extend(fut.result())
             except Exception as exc:  # noqa: BLE001 - one board never breaks the search
-                log.warning("greenhouse board failed: %s", exc)
-    return out
+                log.warning("greenhouse board failed (%s)", type(exc).__name__)
+    return out[:MAX_JOBS_PER_PROVIDER]
 
 
 # Public Ashby boards of real companies: exact openings with direct apply links.
@@ -255,15 +315,15 @@ def ashby(q):
             try:
                 out.extend(fut.result())
             except Exception as exc:  # noqa: BLE001 - one board never breaks the search
-                log.warning("ashby board failed: %s", exc)
-    return out
+                log.warning("ashby board failed (%s)", type(exc).__name__)
+    return out[:MAX_JOBS_PER_PROVIDER]
 
 
 def himalayas(q):
     """Public remote-job feed (no key). Matching/filtering happens in matching.rank."""
     data = json.loads(_http_get("https://himalayas.app/jobs/api", {"limit": 100}))
     out = []
-    for j in data.get("jobs", []):
+    for j in data.get("jobs", [])[:MAX_JOBS_PER_PROVIDER]:
         restrictions = j.get("locationRestrictions") or []
         loc = ", ".join(restrictions[:3]) or "Remote"
         period = (j.get("salaryPeriod") or "annual").lower()
@@ -290,7 +350,7 @@ def adzuna(q):
     data = json.loads(_http_get(f"https://api.adzuna.com/v1/api/jobs/{cc}/search/1", params))
     cur = {"in": "INR", "us": "USD", "gb": "GBP"}.get(cc, "USD")
     out = []
-    for j in data.get("results", []):
+    for j in data.get("results", [])[:MAX_JOBS_PER_PROVIDER]:
         text = f"{j.get('title', '')} {j.get('description', '')}".lower()
         out.append(_job("adzuna", j["id"], j["title"], (j.get("company") or {}).get("display_name"),
                         (j.get("location") or {}).get("display_name"), j.get("redirect_url"), j.get("created"),
@@ -308,6 +368,7 @@ PROVIDERS = {
 
 def fetch_all(query: str):
     """Run all providers concurrently. One failing source never breaks the search."""
+    query = str(query or "")[: settings.SEARCH_MAX_QUERY_CHARS]
     jobs, errors, disabled = [], {}, []
     with ThreadPoolExecutor(max_workers=len(PROVIDERS)) as pool:
         futures = {pool.submit(fn, query): name for name, fn in PROVIDERS.items()}
@@ -318,8 +379,10 @@ def fetch_all(query: str):
             except Disabled:
                 disabled.append(name)
             except Exception as exc:  # noqa: BLE001 - isolate provider failures
-                errors[name] = str(exc)[:120]
-                log.warning("provider %s failed: %s", name, exc)
+                # Never echo raw exception text: requests/HTTPError messages can
+                # contain provider URLs and (for Adzuna) the API key in query params.
+                errors[name] = "unavailable"
+                log.warning("provider %s failed (%s)", name, type(exc).__name__)
     return jobs, errors, disabled
 
 

@@ -1,13 +1,17 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
-import { SIGNUP_DOMAIN_ERROR, hashPassword, isAllowedSignupEmail, newId, verifyPassword } from '../lib/auth'
+import {
+  SIGNUP_DOMAIN_ERROR, hashPassword, isAllowedSignupEmail, newId, passwordStrength, verifyPassword,
+} from '../lib/auth'
 import { lockState, recordFailure, resetAttempts } from '../lib/loginGuard'
 import { EMPTY_DATA } from '../lib/constants'
+import { normalizeData } from '../lib/data'
+import { safeExternalUrl } from '../lib/urls'
 import * as store from '../lib/storage'
 
 const Ctx = createContext(null)
 export const useAuth = () => useContext(Ctx)
 
-const withDefaults = (d) => ({ ...EMPTY_DATA, ...d, prefs: { ...EMPTY_DATA.prefs, ...(d?.prefs || {}) } })
+const withDefaults = (d) => normalizeData(d)
 const publicUser = (u) => ({ id: u.id, name: u.name, email: u.email })
 
 export function AuthProvider({ children }) {
@@ -30,6 +34,9 @@ export function AuthProvider({ children }) {
     if (!/^\S+@\S+\.\S+$/.test(mail)) throw new Error('Enter a valid email address.')
     if (!isAllowedSignupEmail(mail)) throw new Error(SIGNUP_DOMAIN_ERROR)
     if (password.length < 8) throw new Error('Password must be at least 8 characters.')
+    if (passwordStrength(password).score < 2) {
+      throw new Error('Choose a stronger password — use 12+ characters with a mix of letters, numbers or symbols.')
+    }
     const users = store.getUsers()
     if (users.some((u) => u.email === mail)) throw new Error('An account with this email already exists in this browser.')
     const user = { id: newId(), name: name.trim(), email: mail, ...(await hashPassword(password)) }
@@ -62,6 +69,9 @@ export function AuthProvider({ children }) {
   const googleLogin = useCallback(async (email, name) => {
     const mail = (email || '').trim().toLowerCase()
     if (!/^\S+@\S+\.\S+$/.test(mail)) throw new Error('Google did not return a valid email address.')
+    // The backend enforces this too; never create a local account for an
+    // unverified/consumer-free domain if the API response is tampered with.
+    if (!isAllowedSignupEmail(mail)) throw new Error(SIGNUP_DOMAIN_ERROR)
     const users = store.getUsers()
     let user = users.find((u) => u.email === mail)
     if (!user) {
@@ -104,7 +114,8 @@ export function AuthProvider({ children }) {
         return {}
       }
       const app = {
-        id: newId(), jobId: job.id, title: job.title, company: job.company, url: job.url, source: job.source,
+        id: newId(), jobId: job.id, title: job.title, company: job.company,
+        url: safeExternalUrl(job.url), source: job.source,
         location: job.location, status, notes: '', createdAt: now, updatedAt: now, history: [{ status, at: now }],
       }
       return { applications: [app, ...d.applications] }

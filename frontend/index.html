@@ -8,14 +8,7 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <meta name="theme-color" content="#5b4be0" />
     <title>JobTrail – remote job search & application tracker</title>
-    <script>
-      // Apply the saved theme before first paint — no flash. Default is light.
-      try {
-        var dark = localStorage.getItem('jobtrail:theme') === 'dark';
-        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-        document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
-      } catch (e) {}
-    </script>
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

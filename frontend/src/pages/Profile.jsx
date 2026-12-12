@@ -70,7 +70,7 @@ export default function Profile() {
       prefs: {
         ...d.prefs,
         role: roles[0] || '',
-        minExp: '', maxExp: '', minSalary: '',
+        minExp: '', maxExp: '',
         roleManual: false,
         profileStamp: profileStamp(draft),
       },
@@ -119,7 +119,7 @@ export default function Profile() {
                 <>
                   <span className="drop-icon"><UploadCloud /></span>
                   <span className="drop-title">Drop your resume here</span>
-                  <span className="drop-text">Supports PDF, DOC, DOCX, TXT or MD (up to 5MB)</span>
+                  <span className="drop-text">Supports PDF, DOCX, TXT or MD (up to 4MB)</span>
                   <button className="btn primary" disabled={busy} onClick={() => fileRef.current.click()}>
                     {busy ? <><Loader2 className="spin" /> Parsing…</> : <><FileText /> Browse Files</>}
                   </button>
@@ -198,7 +198,7 @@ export default function Profile() {
               <span className="form-section-icon"><Wrench /></span>
               <div><div className="form-section-title">Skills</div><div className="form-section-sub">Used to rank and match jobs for you</div></div>
             </div>
-            <label className="field"><span className="field-label">{dot('skills')}Your skills</span><TagInput tags={draft.skills} onChange={(v) => set('skills', v)} /><span className="field-hint">Type a skill and press Enter to add it.</span></label>
+            <label className="field"><span className="field-label">{dot('skills')}Your skills</span><TagInput tags={draft.skills} onChange={(v) => set('skills', v)} maxItems={60} maxLength={50} /><span className="field-hint">Type a skill and press Enter to add it.</span></label>
           </div>
 
           <div className="form-section">
@@ -218,7 +218,7 @@ export default function Profile() {
               <span className="form-section-icon"><Link2 /></span>
               <div><div className="form-section-title">Links</div><div className="form-section-sub">Your portfolio and professional profiles</div></div>
             </div>
-            <label className="field"><span className="field-label">{dot('links')}Portfolio, GitHub, LinkedIn</span><TagInput tags={draft.links} onChange={(v) => set('links', v)} placeholder="Paste a link and press Enter" /></label>
+            <label className="field"><span className="field-label">{dot('links')}Portfolio, GitHub, LinkedIn</span><TagInput tags={draft.links} onChange={(v) => set('links', v)} placeholder="Paste a link and press Enter" maxItems={12} maxLength={2048} /></label>
           </div>
         </div>
         <div className="panel-foot">

@@ -3,9 +3,16 @@ from __future__ import annotations
 
 import io
 import re
+import zipfile
 from datetime import date
 
+from .security import normalize_profile_url
 from .skills import ROLE_SKILLS, SKILL_PATTERNS, suggest_roles_for_skills
+
+# Hard caps so a tiny compressed file (zip bomb / huge PDF) cannot pin a worker.
+MAX_TEXT_CHARS = 200_000
+MAX_PDF_PAGES = 40
+MAX_DOCX_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
 
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 URL_RE = re.compile(
@@ -43,27 +50,65 @@ NAME_STOP = {"managed", "built", "led", "developed", "maintained", "designed", "
              "configured", "implemented"}
 
 
-def extract_text(filename: str, data: bytes) -> str:
-    name = filename.lower()
+def _checked_docx(data: bytes) -> None:
+    """Reject DOCX zip bombs before python-docx decompresses them."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        if "word/document.xml" not in archive.namelist():
+            raise ValueError("This file is not a valid DOCX document.")
+        infos = archive.infolist()
+        if len(infos) > 5000:
+            raise ValueError("This DOCX contains too many parts to be a resume.")
+        expanded = sum(info.file_size for info in infos)
+        if expanded > MAX_DOCX_UNCOMPRESSED_BYTES:
+            raise ValueError("This DOCX expands too much to be a resume.")
+
+
+def extract_text(filename: str, data: bytes, max_chars: int = MAX_TEXT_CHARS) -> str:
+    name = (filename or "").lower()
+    limit = max(1000, min(int(max_chars or MAX_TEXT_CHARS), MAX_TEXT_CHARS))
     if name.endswith(".pdf"):
         from pypdf import PdfReader
 
+        if b"%PDF-" not in data[:1024]:
+            raise ValueError("This file is not a valid PDF.")
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted:
             raise ValueError("This PDF is password-protected.")
-        return "\n".join((p.extract_text() or "") for p in reader.pages)
+        if len(reader.pages) > MAX_PDF_PAGES:
+            raise ValueError(f"This PDF has too many pages (max {MAX_PDF_PAGES}).")
+        parts, total = [], 0
+        for page in reader.pages:
+            chunk = page.extract_text() or ""
+            parts.append(chunk)
+            total += len(chunk)
+            if total >= limit:
+                break
+        return "\n".join(parts)[:limit]
     if name.endswith(".docx"):
+        if not data.startswith(b"PK\x03\x04"):
+            raise ValueError("This file is not a valid DOCX document.")
+        _checked_docx(data)
         from docx import Document
 
         doc = Document(io.BytesIO(data))
-        parts = [p.text for p in doc.paragraphs]
-        for table in doc.tables:
-            for row in table.rows:
-                parts.append(" | ".join(c.text for c in row.cells))
-        return "\n".join(parts)
+        parts, total = [], 0
+        for paragraph in doc.paragraphs:
+            parts.append(paragraph.text)
+            total += len(paragraph.text)
+            if total >= limit:
+                break
+        if total < limit:
+            for table in doc.tables:
+                row_text = " | ".join(cell.text for cell in row.cells)
+                parts.append(row_text)
+                total += len(row_text)
+                if total >= limit:
+                    break
+        return "\n".join(parts)[:limit]
     if name.endswith((".txt", ".md")):
-        return data.decode("utf-8", errors="ignore")
-    raise ValueError("Unsupported file type. Upload a PDF, DOCX or TXT file.")
+        # Decode at most 4 bytes per character, then apply the same hard cap.
+        return data[: limit * 4].decode("utf-8", errors="ignore")[:limit]
+    raise ValueError("Unsupported file type. Upload a PDF, DOCX, TXT or MD file.")
 
 
 def _lines(text: str) -> list[str]:
@@ -187,8 +232,9 @@ def _suggest_roles(text: str, skills: list[str]) -> list[str]:
     return suggest_roles_for_skills(skills, limit=3, text=text)
 
 
-def parse_text(text: str, today: date | None = None) -> dict:
+def parse_text(text: str, today: date | None = None, max_chars: int = MAX_TEXT_CHARS) -> dict:
     today = today or date.today()
+    text = str(text or "")[: max(1000, min(int(max_chars or MAX_TEXT_CHARS), MAX_TEXT_CHARS))]
     lines = _lines(text)
     sections = _split_sections(lines)
     skills = _skills(text)
@@ -197,21 +243,29 @@ def parse_text(text: str, today: date | None = None) -> dict:
         explicit = [float(x) for x in EXPLICIT_YEARS_RE.findall(text)]
         years = max(explicit, default=0.0)
     emails = EMAIL_RE.findall(text)
-    email = emails[0] if emails else ""
+    email = emails[0][:254] if emails else ""
     email_name = _name_from_email(email)
-    links = list(dict.fromkeys(u.rstrip(".") for u in URL_RE.findall(text) if "@" not in u))[:6]
+    links = []
+    for candidate in URL_RE.findall(text):
+        if "@" in candidate:
+            continue
+        safe = normalize_profile_url(candidate.rstrip("."))
+        if safe and safe not in links:
+            links.append(safe)
+        if len(links) >= 6:
+            break
     # A real name in the top lines wins; otherwise derive it from the email rather
     # than mistaking a later sentence (e.g. "Managed Kubernetes on AWS") for a name.
     name = _name(lines, 3) or email_name or _name(lines)
     return {
-        "name": name,
+        "name": name[:120],
         "email": email,
-        "phone": _phone(text),
+        "phone": _phone(text)[:40],
         "links": links,
         "skills": skills,
-        "education": _education(sections, lines),
-        "experience": exp_entries,
-        "experience_years": years,
+        "education": [line[:300] for line in _education(sections, lines)][:8],
+        "experience": [entry[:300] for entry in exp_entries][:10],
+        "experience_years": max(0.0, min(60.0, years)),
         "summary": " ".join(sections.get("summary", [])[:3])[:400],
         "suggested_roles": _suggest_roles(text, skills),
     }

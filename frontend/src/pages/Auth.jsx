@@ -48,8 +48,6 @@ export default function Auth({ mode }) {
   }, [])
   const lockRemaining = Math.max(0, Math.ceil((lockedUntil - Date.now()) / 1000))
   const strength = passwordStrength(form.password)
-
-  if (ready && user) return <Navigate to="/" replace />
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
 
   const handleGoogleCredential = useCallback(async (response) => {
@@ -89,6 +87,10 @@ export default function Auth({ mode }) {
     script.onload = init
     document.head.appendChild(script)
   }, [handleGoogleCredential])
+
+  // Must stay after every hook in this component: returning earlier makes the
+  // hook order differ between logged-out and logged-in renders (React #300).
+  if (ready && user) return <Navigate to="/" replace />
 
   function googleClick() {
     setError('')

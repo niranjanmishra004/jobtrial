@@ -7,6 +7,7 @@ import {
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { STATUSES } from '../lib/constants'
+import { safeExternalUrl } from '../lib/urls'
 
 const fmt = (iso) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 const STATUS_ICON = { saved: Bookmark, applied: Send, interviewing: MessageCircle, offer: Trophy, rejected: XCircle }
@@ -64,13 +65,15 @@ export default function Tracker() {
 
   function exportBackup() {
     const blob = new Blob([JSON.stringify({ app: 'jobtrail', version: 1, data }, null, 2)], { type: 'application/json' })
-    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `jobtrail-backup-${user.name.replace(/\s+/g, '_')}.json` })
+    const safeName = user.name.replace(/[^a-z0-9_-]+/gi, '_').replace(/^_+|_+$/g, '') || 'user'
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `jobtrail-backup-${safeName}.json` })
     a.click()
     URL.revokeObjectURL(a.href)
   }
 
   async function importBackup(file) {
     try {
+      if (file.size > 5 * 1024 * 1024) throw new Error('too large')
       const parsed = JSON.parse(await file.text())
       if (parsed.app !== 'jobtrail' || !Array.isArray(parsed.data?.applications)) throw new Error()
       if (!window.confirm('This replaces your current profile, preferences and applications with the backup. Continue?')) return
@@ -132,7 +135,9 @@ export default function Tracker() {
             </div>
           ) : (
             <div className="stack">
-              {shown.map((a) => (
+              {shown.map((a) => {
+                const postingUrl = safeExternalUrl(a.url)
+                return (
                 <article key={a.id} className="app-card">
                   <div className="app-top">
                     <div>
@@ -154,7 +159,7 @@ export default function Tracker() {
                   </div>
 
                   <div className="row">
-                    {a.url && <a className="btn sm" href={a.url} target="_blank" rel="noreferrer noopener">Open posting <ExternalLink /></a>}
+                    {postingUrl && <a className="btn sm" href={postingUrl} target="_blank" rel="noreferrer noopener">Open posting <ExternalLink /></a>}
                     <button className="btn ghost sm" onClick={() => setOpen(open === a.id ? null : a.id)}>
                       <StickyNote /> {open === a.id ? 'Hide details' : 'Notes & history'} {open === a.id ? <ChevronUp /> : <ChevronDown />}
                     </button>
@@ -169,7 +174,8 @@ export default function Tracker() {
                     </div>
                   )}
                 </article>
-              ))}
+                )
+              })}
             </div>
           )}
         </div>

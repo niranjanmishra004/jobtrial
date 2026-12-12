@@ -2,6 +2,7 @@ import {
   ArrowUpRight, BookmarkCheck, Building2, CalendarDays,
   Globe2, MapPin, Sparkles, Trash2, TriangleAlert, Wallet,
 } from 'lucide-react'
+import { safeExternalUrl } from '../lib/urls'
 
 const SYMBOL = { USD: '$', INR: '₹', EUR: '€', GBP: '£' }
 const short = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : n)
@@ -23,6 +24,7 @@ export default function JobCard({ job, tracked, onApply, onDelete }) {
   const salary = salaryText(job)
   const posted = ago(job.posted_at)
   const tone = job.score >= 70 ? 'good' : job.score >= 45 ? 'mid' : 'low'
+  const applyUrl = safeExternalUrl(job.url)
   return (
     <article className="job-card">
       <div className="job-top">
@@ -61,8 +63,8 @@ export default function JobCard({ job, tracked, onApply, onDelete }) {
       {job.snippet && <p className="job-snippet">{job.snippet}…</p>}
 
       <div className="job-actions">
-        {job.url ? (
-          <a className="btn primary" href={job.url} target="_blank" rel="noreferrer noopener" onClick={() => onApply(job)}>
+        {applyUrl ? (
+          <a className="btn primary" href={applyUrl} target="_blank" rel="noreferrer noopener" onClick={() => onApply(job)}>
             Apply <ArrowUpRight />
           </a>
         ) : (

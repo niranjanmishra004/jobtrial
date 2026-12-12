@@ -6,8 +6,6 @@ export const STATUSES = [
   { key: 'rejected', label: 'Rejected' },
 ]
 
-export const CURRENCIES = ['USD', 'INR', 'EUR', 'GBP']
-
 // Known role titles (mirrors backend ROLE_SKILLS) — used for type-ahead suggestions.
 export const ROLE_TITLES = [
   'DevOps Engineer', 'Site Reliability Engineer', 'System Administrator', 'Linux Administrator',
@@ -21,8 +19,6 @@ export const DEFAULT_PREFS = {
   role: '',
   minExp: '',
   maxExp: '',
-  minSalary: '',
-  currency: 'USD',
   location: 'India',
   remoteOnly: true,
   openToMyRegion: true,

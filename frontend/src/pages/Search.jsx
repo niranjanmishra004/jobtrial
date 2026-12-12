@@ -41,7 +41,7 @@ export default function Search() {
         profile: { skills: data.profile?.skills || [], experience_years: data.profile?.experienceYears || 0 },
         prefs: {
           role: usePrefs.role, min_exp: usePrefs.minExp, max_exp: usePrefs.maxExp,
-          min_salary: usePrefs.minSalary, currency: usePrefs.currency, location: usePrefs.location,
+          location: usePrefs.location,
           remote_only: usePrefs.remoteOnly, open_to_my_region: usePrefs.openToMyRegion,
         },
       })
@@ -92,7 +92,7 @@ export default function Search() {
     const stale = prefs.profileStamp !== stamp
     if (!stale && prefs.role === roles[0]) return
     setPrefs((p) => (stale
-      ? { ...p, role: roles[0], minExp: '', maxExp: '', minSalary: '', roleManual: false, profileStamp: stamp }
+      ? { ...p, role: roles[0], minExp: '', maxExp: '', roleManual: false, profileStamp: stamp }
       : { ...p, role: roles[0] }))
   }, [roles, prefs.role, prefs.roleManual, prefs.profileStamp, data.profile])
 
